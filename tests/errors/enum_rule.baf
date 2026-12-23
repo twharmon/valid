@@ -1,0 +1,12 @@
+import valid "valid"
+
+@valid.custom(r => nil)
+type Role enum { guest, admin }
+
+type S struct {
+	pub role Role
+}
+
+fn main() void {
+	_ = valid.check(&S{}) // error-anywhere: expected 'RulesGoOnStructsAndFieldsNotEnums'
+}

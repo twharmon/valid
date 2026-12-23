@@ -1,0 +1,11 @@
+import valid "valid"
+
+type S struct {
+	@valid.Text{} // error: cannot access private struct 'valid.Text'
+	pub a str
+}
+
+@valid.Rule{} // error: cannot access private struct 'valid.Rule'
+attr type Mine struct {}
+
+fn main() void {}

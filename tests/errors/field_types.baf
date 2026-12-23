@@ -1,0 +1,18 @@
+import valid "valid"
+
+type S struct {
+	@valid.text(.min(1)) // error: '@valid.text' on type 'i64': only works on str and *str
+	pub a i64
+	@valid.int(.min(1)) // error: '@valid.int' on type 'str': only works on integers and pointers to them
+	pub b str
+	@valid.list(.min(1)) // error: '@valid.list' on type 'str': only works on slices and maps
+	pub c str
+	@valid.text(.regexp("a")) // error: '@valid.text' on type '[]str': only works on str and *str
+	pub d []str
+	@valid.int(.req) // error: .req needs a pointer, because a missing integer looks the same as 0
+	pub e i64
+	@valid.text(.min(1)) // error: '@valid.text' on type '*i64': only works on str and *str
+	pub f *i64
+}
+
+fn main() void {}

@@ -1,0 +1,20 @@
+import (
+	"strings"
+	"testing"
+)
+
+fn test_is_email(t *testing.T) void {
+	long := strings.repeat("a", 64)
+	for _, s := range []str{"ann@example.com", "a.b+c@x-y.co.uk", "o'neil@example.com", long + "@example.com"} {
+		t.assert(is_email(s), "accepts " + s)
+	}
+	for _, s := range []str{
+		"", "@", "ann", "ann@", "@example.com", "ann@localhost", "ann@@example.com", "a@b@example.com",
+		".ann@example.com", "ann.@example.com", "a..b@example.com", "a b@example.com", "ann@example..com",
+		"ann@-example.com", "ann@example-.com", "ann@exa_mple.com", "ann@example.com\n", "é@example.com",
+		"Ann <ann@example.com>", long + "a@example.com", "ann@" + long + ".com",
+	} {
+		t.assert(!is_email(s), "rejects " + s)
+	}
+	t.assert(!is_email("a@" + strings.repeat("a.", 130) + "com"), "rejects more than 254 bytes")
+}

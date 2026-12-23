@@ -1,0 +1,420 @@
+// Uses the package the way its users do, from outside.
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"task"
+	"testing"
+	valid "valid"
+)
+
+// Expects check_all to report `want`, one issue per line, and check to report only its first line.
+fn expect<T>(t *testing.T, v *T, want str) void {
+	all := valid.check_all(v)
+	first := valid.check(v)
+	if want == "" {
+		t.assert(all == nil, "check_all should pass")
+		t.assert(first == nil, "check should pass")
+		return
+	}
+	t.assert(all != nil && first != nil, "should fail with: " + want)
+	if all == nil || first == nil {
+		return
+	}
+	t.assert(all.error() == want, "want:\n" + want + "\ngot:\n" + all.error())
+	line := strings.split(want, "\n")[0]
+	t.assert(first.error() == line, "want first: " + line + "\ngot: " + first.error())
+}
+
+type Texts struct {
+	@valid.text(.req, .min(3), .max(5))
+	pub name str
+	@valid.text(.max_bytes(6))
+	pub bytes str
+	@valid.text(.email)
+	pub email *str
+	@valid.text(.req)
+	pub must *str
+	@valid.text(.max(1))
+	pub one str
+}
+
+fn test_text(t *testing.T) void {
+	s := "x"
+	mail := "ann@example.com"
+	expect(t, &Texts{name: "abc", must: &s}, "")
+	expect(t, &Texts{name: "abcde", bytes: "abcdef", email: &mail, must: &s}, "")
+	expect(t, &Texts{}, "name: is required\nmust: is required")
+	expect(t, &Texts{name: "ab", must: &s}, "name: must be at least 3 characters")
+	expect(t, &Texts{name: "abcdef", must: &s, one: "ab"},
+		"name: must be at most 5 characters\none: must be at most 1 character")
+	expect(t, &Texts{name: "abc", email: &s, must: &s}, "email: must be an email address")
+	empty := ""
+	expect(t, &Texts{name: "abc", must: &empty}, "must: is required")
+}
+
+fn test_text_counts_code_points(t *testing.T) void {
+	s := "x"
+	// 3 code points and 9 bytes, then 2 code points and 6 bytes.
+	expect(t, &Texts{name: "日本語", bytes: "日本", must: &s}, "")
+	expect(t, &Texts{name: "日本", bytes: "日本語", must: &s},
+		"name: must be at least 3 characters\nbytes: must be at most 6 bytes")
+	expect(t, &Texts{name: str([]u8{'a', 0xff, 'b'}), must: &s}, "name: must be valid UTF-8")
+}
+
+type Ints struct {
+	@valid.int(.min(18), .max(130))
+	pub age i64
+	@valid.int(.max(5))
+	pub low i32
+	@valid.int(.min(1), .max(9))
+	pub big u64
+	@valid.int(.min(-5), .max(-1))
+	pub neg *i8
+	@valid.int(.min(-1))
+	pub free u8
+}
+
+fn test_int(t *testing.T) void {
+	expect(t, &Ints{age: 18, big: 1}, "")
+	expect(t, &Ints{age: 130, low: -100, big: 9}, "")
+	expect(t, &Ints{age: 17, low: 6}, "age: must be at least 18\nlow: must be at most 5\nbig: must be at least 1")
+	n := i8(0)
+	expect(t, &Ints{age: 131, big: 1, neg: &n}, "age: must be at most 130\nneg: must be at most -1")
+	// Above the largest i64.
+	expect(t, &Ints{age: 20, big: 0xffffffffffffffff}, "big: must be at most 9")
+}
+
+type Required struct {
+	@valid.int(.req)
+	pub n *i64
+}
+
+fn test_int_required(t *testing.T) void {
+	zero := i64(0)
+	expect(t, &Required{}, "n: is required")
+	expect(t, &Required{n: &zero}, "")
+}
+
+type Item struct {
+	@valid.text(.min(2))
+	pub sku str
+}
+
+type Lists struct {
+	@valid.list(.req, .max(2))
+	pub items []Item
+	@valid.list(.min(1))
+	pub by_name map[str]Item
+	pub by_id map[i64]*Item
+	pub pair [2]*Item
+	pub grid [][]Item
+}
+
+fn test_list_and_nesting(t *testing.T) void {
+	ok := Item{sku: "ok"}
+	bad := Item{sku: "x"}
+	expect(t, &Lists{items: []Item{ok}, by_name: map[str]Item{"a": ok}}, "")
+	expect(t, &Lists{}, "items: is required\nby_name: must have at least 1 item")
+	expect(t, &Lists{
+		items: []Item{ok, bad, ok},
+		by_name: map[str]Item{"z": bad, "a": bad, "m": ok},
+		by_id: map[i64]*Item{10: &bad, 9: &bad, 1: nil},
+		pair: [2]*Item{nil, &bad},
+		grid: [][]Item{{ok}, {ok, bad}},
+	}, "items: must have at most 2 items\n" +
+		"items[1].sku: must be at least 2 characters\n" +
+		"by_name[a].sku: must be at least 2 characters\n" +
+		"by_name[z].sku: must be at least 2 characters\n" +
+		"by_id[9].sku: must be at least 2 characters\n" +
+		"by_id[10].sku: must be at least 2 characters\n" +
+		"pair[1].sku: must be at least 2 characters\n" +
+		"grid[1][1].sku: must be at least 2 characters")
+}
+
+type Patterns struct {
+	@valid.text(.regexp("[a-z]+"))
+	pub part str
+	@valid.text(.regexp("^[a-z]+$"))
+	pub whole *str
+	@valid.text(.regexp("^(a*)-\\1$"))
+	pub twin str
+}
+
+fn test_pattern(t *testing.T) void {
+	good := "abc"
+	bad := "123abc!!"
+	expect(t, &Patterns{part: "123abc!!", whole: &good, twin: "aa-aa"}, "")
+	expect(t, &Patterns{part: "a", twin: "-"}, "")
+	expect(t, &Patterns{part: "123", whole: &bad, twin: "aa-a"},
+		"part: must match [a-z]+\nwhole: must match ^[a-z]+$\ntwin: must match ^(a*)-\\1$")
+}
+
+fn test_pattern_across_tasks(t *testing.T) void {
+	err := task.scope(s => {
+		for range 50 {
+			s.spawn(() => {
+				return valid.check(&Patterns{part: "a", twin: "a-a"})
+			})
+		}
+		return nil
+	})
+	t.assert(err == nil, "tasks can share a pattern")
+}
+
+fn no_x(s str) error {
+	if strings.contains(s, "x") {
+		return errors.new("must not contain x")
+	}
+	return nil
+}
+
+type Inline struct {
+	@valid.text(.custom(no_x), .custom(s => at_most(s, 4)), .regexp("^[a-z]+$"), .regexp("^a"), .req)
+	pub text str
+	@valid.text(.regexp("^a"), .custom(p => no_x(*p)))
+	pub maybe *str
+	@valid.int(.min(1), .custom(n => {
+		if n % 2 != 0 {
+			return errors.new("must be even")
+		}
+		return nil
+	}))
+	pub even u8
+	@valid.int(.custom(p => {
+		if *p == 13 {
+			return errors.new("is unlucky")
+		}
+		return nil
+	}))
+	pub lucky *i64
+	@valid.list(.max(2), .custom(l => {
+		if len(l) > 1 && l[0] == l[1] {
+			return errors.new("must not repeat")
+		}
+		return nil
+	}))
+	pub list []str
+}
+
+fn test_regexp_and_custom_inside_other_rules(t *testing.T) void {
+	x := "x"
+	a := "a"
+	n := i64(13)
+	expect(t, &Inline{text: "abc", even: 2}, "")
+	expect(t, &Inline{text: "abc", maybe: &a, even: 2, list: []str{"a", "b"}}, "")
+	expect(t, &Inline{even: 2}, "text: is required")
+	expect(t, &Inline{text: str([]u8{0xff}), even: 2}, "text: must be valid UTF-8")
+	expect(t, &Inline{text: "Xx123", maybe: &x, even: 1, lucky: &n, list: []str{"a", "a", "b"}},
+		"text: must match ^[a-z]+$\ntext: must match ^a\n" +
+			"text: must not contain x\ntext: is too long\n" +
+			"maybe: must match ^a\nmaybe: must not contain x\n" +
+			"even: must be even\nlucky: is unlucky\n" +
+			"list: must have at most 2 items\nlist: must not repeat")
+}
+
+fn colors() []str {
+	return []str{"red", "blue"}
+}
+
+type Allowed struct {
+	@valid.text(.in({"a", "b"}))
+	pub text str
+	@valid.text(.in(colors()))
+	pub color *str
+	@valid.int(.in({1, 2}))
+	pub big u64
+	@valid.int(.in({-1, 1}))
+	pub sign *i8
+}
+
+fn test_in(t *testing.T) void {
+	red := "red"
+	pink := "pink"
+	minus := i8(-1)
+	zero := i8(0)
+	expect(t, &Allowed{text: "a", big: 1}, "")
+	expect(t, &Allowed{text: "b", color: &red, big: 2, sign: &minus}, "")
+	expect(t, &Allowed{color: &pink, big: 0xffffffffffffffff, sign: &zero},
+		"text: must be one of a, b\ncolor: must be one of red, blue\n" +
+			"big: must be one of 1, 2\nsign: must be one of -1, 1")
+	issue, ok := errors.as<*valid.Issue>(valid.check(&Allowed{}))
+	t.assert(ok && issue.code == "in", "code")
+}
+
+type Role enum { guest, admin }
+
+fn no_dots(s str) error {
+	if strings.contains(s, ".") {
+		return errors.new("must not contain a dot")
+	}
+	return nil
+}
+
+fn at_most(s str, n i64) error {
+	if len(s) > n {
+		return errors.new("is too long")
+	}
+	return nil
+}
+
+@valid.custom(s => {
+	if s.password != s.confirm {
+		return errors.join(valid.at("password", "does not match"), valid.at("confirm", "does not match"))
+	}
+	return nil
+})
+type Custom struct {
+	@valid.custom(no_dots)
+	pub named str
+	@valid.custom(s => at_most(s, 4))
+	pub with_param str
+	@valid.custom(r => {
+		if r == .guest {
+			return errors.new("must not be a guest")
+		}
+		return nil
+	})
+	pub role Role
+	@valid.custom(p => {
+		if *p == 13 {
+			return errors.new("is unlucky")
+		}
+		return nil
+	})
+	pub lucky *i64
+	pub password str
+	pub confirm str
+}
+
+fn test_custom(t *testing.T) void {
+	n := i64(13)
+	expect(t, &Custom{role: .admin}, "")
+	expect(t, &Custom{named: "a.b", with_param: "abcde", lucky: &n},
+		"named: must not contain a dot\nwith_param: is too long\nrole: must not be a guest\nlucky: is unlucky")
+	expect(t, &Custom{role: .admin, password: "a"}, "password: does not match\nconfirm: does not match")
+}
+
+type Outer struct {
+	pub list []Custom
+}
+
+fn test_struct_rule_paths(t *testing.T) void {
+	expect(t, &Outer{list: []Custom{{role: .admin}, {role: .admin, password: "a"}}},
+		"list[1].password: does not match\nlist[1].confirm: does not match")
+}
+
+@valid.custom(s => errors.new("is always wrong"))
+type Wrong struct {}
+
+fn test_struct_rule_without_path(t *testing.T) void {
+	expect(t, &Wrong{}, "is always wrong")
+}
+
+type Several struct {
+	@valid.text(.req, .min(5), .email, .regexp("^[a-z]+$"))
+	@valid.custom(s => errors.new("custom ran"))
+	pub s str
+}
+
+fn test_one_field_can_fail_several_rules(t *testing.T) void {
+	expect(t, &Several{s: "A1"}, "s: must be at least 5 characters\ns: must be an email address\n" +
+		"s: must match ^[a-z]+$\ns: custom ran")
+	// Nothing else is worth saying about a missing value.
+	expect(t, &Several{}, "s: is required")
+}
+
+var calls = 0
+
+fn count_call(s str) error {
+	calls++
+	return errors.new("bad")
+}
+
+@valid.custom(s => count_call(""))
+type Counted struct {
+	@valid.text(.custom(count_call), .custom(count_call))
+	pub a str
+	@valid.custom(count_call)
+	pub b str
+	pub nested []Counted
+}
+
+fn test_check_stops_at_the_first_failure(t *testing.T) void {
+	v := Counted{nested: []Counted{{}, {}}}
+	calls = 0
+	_ = valid.check(&v)
+	t.assert(calls == 1, "check runs one failing rule")
+	calls = 0
+	_ = valid.check_all(&v)
+	t.assert(calls == 12, "check_all runs every rule")
+}
+
+type Named struct {
+	@json.Field{name: "userName"}
+	@valid.text(.req)
+	pub user_name str
+	@json.Field{name: "ignored"}
+	private str
+}
+
+fn test_json_names(t *testing.T) void {
+	expect(t, &Named{}, "userName: is required")
+}
+
+fn test_error_types(t *testing.T) void {
+	issue, ok := errors.as<*valid.Issue>(valid.check(&Named{}))
+	t.assert(ok && issue.path == "userName" && issue.code == "required" && issue.message == "is required", "Issue")
+	all, ok2 := errors.as<*valid.Errors>(valid.check_all(&Several{s: "A1"}))
+	codes := ""
+	if ok2 {
+		for _, i := range all.issues {
+			codes += i.code + " "
+		}
+	}
+	t.assert(codes == "min email pattern custom ", "codes: " + codes)
+}
+
+type Node struct {
+	@valid.text(.min(1))
+	pub id str
+	pub next *Node
+}
+
+fn test_pointer_cycle(t *testing.T) void {
+	a := &Node{id: "a"}
+	b := &Node{next: a}
+	a.next = b
+	expect(t, a, "next.id: must be at least 1 character")
+}
+
+fn chain(n i64) *Node {
+	var head *Node = nil
+	for range n {
+		head = &Node{id: "x", next: head}
+	}
+	return head
+}
+
+fn test_depth_limit(t *testing.T) void {
+	t.assert(valid.check(chain(1000)) == nil, "1000 structs deep passes")
+	issue, ok := errors.as<*valid.Issue>(valid.check(chain(1001)))
+	t.assert(ok && issue.code == "depth", "1001 structs deep fails")
+}
+
+type Box<T> struct {
+	@valid.custom((v T) error => {
+		var zero T
+		if v == zero {
+			return errors.new("is zero")
+		}
+		return nil
+	})
+	pub v T
+}
+
+fn test_generic_struct(t *testing.T) void {
+	expect(t, &Box<i64>{v: 1}, "")
+	expect(t, &Box<i64>{}, "v: is zero")
+	expect(t, &Box<str>{}, "v: is zero")
+}

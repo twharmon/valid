@@ -1,0 +1,22 @@
+import valid "valid"
+
+type S struct {
+	@valid.text(.min(3), .max(2)) // error: min is above max
+	pub a str
+	@valid.int(.min(3), .max(2)) // error: min is above max
+	pub b i64
+	@valid.list(.min(3), .max(2)) // error: min is above max
+	pub c []str
+	@valid.text(.max(-1)) // error: a length cannot be negative
+	pub d str
+	@valid.int(.email) // error: enum 'IntRule<i64>' has no variant 'email'
+	pub e i64
+	@valid.text(.regexp("[a-z")) // error: '@valid.text' on type 'str': regexp: unclosed character class at byte 4
+	pub f str
+	@valid.text(.in({})) // error: .in needs at least one value
+	pub g str
+	@valid.int(.in({})) // error: .in needs at least one value
+	pub h i64
+}
+
+fn main() void {}

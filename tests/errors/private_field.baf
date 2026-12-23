@@ -1,0 +1,10 @@
+import valid "valid"
+
+type S struct {
+	@valid.text(.req)
+	a str
+}
+
+fn main() void {
+	_ = valid.check(&S{}) // error-anywhere: expected 'RulesNeedAPublicField'
+}

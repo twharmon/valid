@@ -1,0 +1,159 @@
+import "strconv"
+
+// Issue is one failed rule. `check` returns it as its error.
+pub type Issue struct {
+	// Where the value is, such as `items[0].sku`. Uses json.Field names, and
+	// is empty for a rule on the struct passed to `check`.
+	pub path str
+	// Which rule failed: required, utf8, min, max, max_bytes, email, in,
+	// pattern, custom, or depth for data nested more than 1000 structs deep.
+	pub code str
+	// What is wrong, for people. Does not include the path.
+	pub message str
+}
+
+pub fn (i *Issue) error() str {
+	if i.path == "" {
+		return i.message
+	}
+	return i.path + ": " + i.message
+}
+
+// Errors holds every failed rule. `check_all` returns it as its error.
+pub type Errors struct {
+	pub issues []Issue
+}
+
+// Returns one line for each issue.
+pub fn (e *Errors) error() str {
+	out := ""
+	for n, i := range e.issues {
+		if n > 0 {
+			out += "\n"
+		}
+		out += i.error()
+	}
+	return out
+}
+
+// Returns an error for a custom rule on a struct that places the failure on
+// one of its fields. Combine several with `errors.join`.
+pub fn at(path str, message str) error {
+	return &Issue{path: path, code: "custom", message: message}
+}
+
+const max_depth = 1000
+
+// Step is one part of a path: a field name, a map key or an index.
+type Step struct {
+	name   str
+	index  i64
+	is_key bool
+}
+
+// Run is the state of one validation.
+type Run struct {
+	all    bool
+	issues []Issue
+	// The path is kept in parts, and only joined for a failure.
+	steps []Step
+	// The structs being validated, outermost first.
+	open []any
+	// Set when the current field lacks a required value, which makes its other rules pointless.
+	absent bool
+}
+
+fn (r *Run) done() bool {
+	return !r.all && len(r.issues) > 0
+}
+
+fn (r *Run) push(s Step) void {
+	r.steps = append(r.steps, s)
+}
+
+fn (r *Run) pop() void {
+	r.steps = r.steps[:len(r.steps) - 1]
+}
+
+// Starts validating the struct that v points to. Returns false if it is
+// already being validated further out, as in a list that links back to itself.
+fn (r *Run) enter(v any) bool {
+	if len(r.open) >= max_depth {
+		r.fail("depth", "is nested too deeply")
+		return false
+	}
+	for _, o := range r.open {
+		if o == v {
+			return false
+		}
+	}
+	r.open = append(r.open, v)
+	return true
+}
+
+fn (r *Run) leave() void {
+	r.open = r.open[:len(r.open) - 1]
+}
+
+fn (r *Run) path() str {
+	out := ""
+	for _, s := range r.steps {
+		if s.is_key {
+			out += "[" + s.name + "]"
+		} else if s.name == "" {
+			out += "[" + strconv.itoa(s.index) + "]"
+		} else {
+			out = join(out, s.name)
+		}
+	}
+	return out
+}
+
+fn join(a str, b str) str {
+	if a == "" {
+		return b
+	}
+	if b == "" || b[0] == '[' {
+		return a + b
+	}
+	return a + "." + b
+}
+
+fn (r *Run) fail(code str, message str) void {
+	r.fail_at("", code, message)
+}
+
+fn (r *Run) fail_at(path str, code str, message str) void {
+	if !r.done() {
+		r.issues = append(r.issues, Issue{path: join(r.path(), path), code: code, message: message})
+	}
+}
+
+fn (r *Run) missing() void {
+	r.absent = true
+	r.fail("required", "is required")
+}
+
+type Joined interface {
+	unwrap_all() []error
+}
+
+// Adds the result of a custom rule: any error, one from `at`, the result of
+// another check, or several of these from `errors.join`.
+fn (r *Run) add(err error) void {
+	switch type e := err {
+	case nil:
+	case *Issue:
+		r.fail_at(e.path, e.code, e.message)
+	case *Errors:
+		for _, i := range e.issues {
+			r.fail_at(i.path, i.code, i.message)
+		}
+	case Joined:
+		for _, part := range e.unwrap_all() {
+			r.add(part)
+		}
+	default:
+		r.fail("custom", err.error())
+	}
+}

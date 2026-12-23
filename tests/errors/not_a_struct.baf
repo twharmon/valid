@@ -1,0 +1,6 @@
+import valid "valid"
+
+fn main() void {
+	n := 1
+	_ = valid.check(&n) // error-anywhere: expected '*CheckNeedsAStruct'
+}

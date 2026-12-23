@@ -1,0 +1,401 @@
+import (
+	"encoding/utf8"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Marks the attributes that hold rules. They are private: the attribute
+// functions make them, and can reject a use that makes no sense.
+attr type Rule struct {}
+
+// TextRule is a rule for `text` on a field of type T.
+pub type TextRule<T> enum {
+	// Rejects an empty string or a nil pointer.
+	req
+	// The least and most Unicode code points. This is not `len`, which counts
+	// bytes: "héllo" has 5 code points and 6 bytes.
+	min(i64)
+	max(i64)
+	// The most bytes, for limits of storage or protocols.
+	max_bytes(i64)
+	// An address such as `ann@example.com`.
+	email
+	// The only values allowed, as in `.in({"red", "blue"})`, or `.in(colors())`
+	// with a function that returns them.
+	in([]str)
+	// A regular expression that the text must contain a match of, in the
+	// syntax of the `regexp` package. A match anywhere is enough: "[a-z]+"
+	// accepts "123abc". Use "^[a-z]+$" to match the whole text. Can be repeated.
+	//
+	// An invalid expression is a compile error. Matching takes time linear in
+	// the length of the text, except with backreferences such as `\1`, where it
+	// can take exponential time. For those, limit the length of untrusted text
+	// in a `.custom` rule that checks the length before it matches.
+	regexp(str)
+	// A function that returns nil to accept the field, as in `custom`. Can be repeated.
+	custom(fn(T) error)
+}
+
+@Rule{}
+attr type Text<T> struct {
+	req           bool
+	min           i64
+	max           i64
+	has_max       bool
+	max_bytes     i64
+	has_max_bytes bool
+	email         bool
+	allowed       []str
+	patterns      []Pattern
+	customs       []Custom<T>
+}
+
+// Checks a `str` or `*str`. The text must also be valid UTF-8.
+// A nil pointer passes unless the rules include `.req`.
+pub attr fn text<T>(rules ...TextRule<T>) Text<T> {
+	comptime if is_ptr<T>() {
+		comptime if !is_string<elem_of<T>>() {
+			panic("only works on str and *str")
+		}
+	} else comptime if !is_string<T>() {
+		panic("only works on str and *str")
+	}
+	t := Text<T>{}
+	for _, r := range rules {
+		switch r {
+		case .req:
+			t.req = true
+		case .min(n):
+			t.min = n
+		case .max(n):
+			t.max = n
+			t.has_max = true
+		case .max_bytes(n):
+			t.max_bytes = n
+			t.has_max_bytes = true
+		case .email:
+			t.email = true
+		case .in(values):
+			if len(values) == 0 {
+				panic(".in needs at least one value")
+			}
+			t.allowed = values
+		case .regexp(expr):
+			_ = regexp.compile(expr) catch err {
+				panic(err.error())
+			}
+			t.patterns = append(t.patterns, Pattern{text: expr, compiled: &Compiled{}})
+		case .custom(f):
+			t.customs = append(t.customs, Custom<T>{check_value: f})
+		}
+	}
+	if t.min < 0 || t.max < 0 || t.max_bytes < 0 {
+		panic("a length cannot be negative")
+	}
+	if t.has_max && t.min > t.max {
+		panic("min is above max")
+	}
+	return t
+}
+
+fn (t Text<T>) check(v T, r *Run) void {
+	if t.check_text(v, r) {
+		check_customs(t.customs, v, r)
+	}
+}
+
+// Returns false if the text is missing or not UTF-8, which makes custom rules pointless.
+fn (t Text<T>) check_text<V>(v V, r *Run) bool {
+	comptime if is_ptr<V>() {
+		if v != nil {
+			return t.check_text(*v, r)
+		}
+		if t.req {
+			r.missing()
+		}
+		return false
+	} else {
+		if t.req && v == "" {
+			r.missing()
+			return false
+		}
+		if !utf8.valid_string(v) {
+			r.fail("utf8", "must be valid UTF-8")
+			return false
+		}
+		if t.min > 0 || t.has_max {
+			n := utf8.count_string(v)
+			if n < t.min {
+				r.fail("min", "must be at least " + count(t.min, "character"))
+			}
+			if t.has_max && n > t.max {
+				r.fail("max", "must be at most " + count(t.max, "character"))
+			}
+		}
+		if t.has_max_bytes && len(v) > t.max_bytes {
+			r.fail("max_bytes", "must be at most " + count(t.max_bytes, "byte"))
+		}
+		if t.email && !is_email(v) {
+			r.fail("email", "must be an email address")
+		}
+		if len(t.allowed) > 0 && !slices.contains(t.allowed, v) {
+			r.fail("in", "must be one of " + strings.join(t.allowed, ", "))
+		}
+		for _, p := range t.patterns {
+			if !r.done() {
+				p.check(v, r)
+			}
+		}
+		return true
+	}
+}
+
+// IntRule is a rule for `int` on a field of type T.
+pub type IntRule<T> enum {
+	// Rejects a nil pointer. Only for pointers, because a missing integer
+	// looks the same as 0.
+	req
+	// The least and greatest value.
+	min(i64)
+	max(i64)
+	// The only values allowed, as in `.in({1, 2, 4})`, or `.in(sizes())` with
+	// a function that returns them.
+	in([]i64)
+	// A function that returns nil to accept the field, as in `custom`. Can be repeated.
+	custom(fn(T) error)
+}
+
+@Rule{}
+attr type Int<T> struct {
+	req     bool
+	min     i64
+	has_min bool
+	max     i64
+	has_max bool
+	allowed []i64
+	customs []Custom<T>
+}
+
+// Checks an integer of any size, or a pointer to one.
+// A nil pointer passes unless the rules include `.req`.
+pub attr fn int<T>(rules ...IntRule<T>) Int<T> {
+	comptime if is_ptr<T>() {
+		comptime if !is_int<elem_of<T>>() {
+			panic("only works on integers and pointers to them")
+		}
+	} else comptime if !is_int<T>() {
+		panic("only works on integers and pointers to them")
+	}
+	t := Int<T>{}
+	for _, r := range rules {
+		switch r {
+		case .req:
+			comptime if !is_ptr<T>() {
+				panic(".req needs a pointer, because a missing integer looks the same as 0")
+			}
+			t.req = true
+		case .min(n):
+			t.min = n
+			t.has_min = true
+		case .max(n):
+			t.max = n
+			t.has_max = true
+		case .in(values):
+			if len(values) == 0 {
+				panic(".in needs at least one value")
+			}
+			t.allowed = values
+		case .custom(f):
+			t.customs = append(t.customs, Custom<T>{check_value: f})
+		}
+	}
+	if t.has_min && t.has_max && t.min > t.max {
+		panic("min is above max")
+	}
+	return t
+}
+
+fn (t Int<T>) check(v T, r *Run) void {
+	t.check_int(v, r)
+	check_customs(t.customs, v, r)
+}
+
+fn (t Int<T>) check_int<V>(v V, r *Run) void {
+	comptime if is_ptr<V>() {
+		if v != nil {
+			t.check_int(*v, r)
+		} else if t.req {
+			r.missing()
+		}
+	} else {
+		if t.has_min && below(v, t.min) {
+			r.fail("min", "must be at least " + strconv.itoa(t.min))
+		}
+		if t.has_max && above(v, t.max) {
+			r.fail("max", "must be at most " + strconv.itoa(t.max))
+		}
+		if len(t.allowed) > 0 && !is_one_of(v, t.allowed) {
+			r.fail("in", "must be one of " + strings.join(slices.map(t.allowed, strconv.itoa), ", "))
+		}
+	}
+}
+
+fn is_one_of<V>(v V, allowed []i64) bool {
+	for _, a := range allowed {
+		if !below(v, a) && !above(v, a) {
+			return true
+		}
+	}
+	return false
+}
+
+// Compares without converting v to i64, which would turn a large u64 negative.
+fn below<V>(v V, limit i64) bool {
+	comptime if is_unsigned<V>() {
+		return limit > 0 && u64(v) < u64(limit)
+	} else {
+		return i64(v) < limit
+	}
+}
+
+fn above<V>(v V, limit i64) bool {
+	comptime if is_unsigned<V>() {
+		return limit < 0 || u64(v) > u64(limit)
+	} else {
+		return i64(v) > limit
+	}
+}
+
+// ListRule is a rule for `list` on a field of type T.
+pub type ListRule<T> enum {
+	// Rejects a nil or empty list.
+	req
+	// The least and most items.
+	min(i64)
+	max(i64)
+	// A function that returns nil to accept the field, as in `custom`. Can be repeated.
+	custom(fn(T) error)
+}
+
+@Rule{}
+attr type List<T> struct {
+	req     bool
+	min     i64
+	max     i64
+	has_max bool
+	customs []Custom<T>
+}
+
+// Checks how many items a slice or map has. Structs in it are validated with
+// their own rules, with or without this one.
+pub attr fn list<T>(rules ...ListRule<T>) List<T> {
+	comptime if !is_slice<T>() && !is_map<T>() {
+		panic("only works on slices and maps")
+	}
+	t := List<T>{}
+	for _, r := range rules {
+		switch r {
+		case .req:
+			t.req = true
+		case .min(n):
+			t.min = n
+		case .max(n):
+			t.max = n
+			t.has_max = true
+		case .custom(f):
+			t.customs = append(t.customs, Custom<T>{check_value: f})
+		}
+	}
+	if t.min < 0 || t.max < 0 {
+		panic("a length cannot be negative")
+	}
+	if t.has_max && t.min > t.max {
+		panic("min is above max")
+	}
+	return t
+}
+
+fn (t List<T>) check(v T, r *Run) void {
+	n := len(v)
+	if t.req && n == 0 {
+		r.missing()
+		return
+	}
+	if n < t.min {
+		r.fail("min", "must have at least " + count(t.min, "item"))
+	}
+	if t.has_max && n > t.max {
+		r.fail("max", "must have at most " + count(t.max, "item"))
+	}
+	check_customs(t.customs, v, r)
+}
+
+type Compiled struct {
+	once sync.Once
+	re   *regexp.Regexp
+}
+
+// Pattern is the regular expression of a `.regexp` rule.
+type Pattern struct {
+	text     str
+	compiled *Compiled
+}
+
+fn (p Pattern) check(v str, r *Run) void {
+	if !p.regexp().matches(v) {
+		r.fail("pattern", "must match " + p.text)
+	}
+}
+
+// Compiles the expression on first use. Later uses, in any task, share it.
+fn (p Pattern) regexp() *regexp.Regexp {
+	c := p.compiled
+	c.once.do(() => {
+		c.re = regexp.compile(p.text) catch err {
+			panic("valid: " + err.error())
+		}
+	})
+	return c.re
+}
+
+@Rule{}
+attr type Custom<T> struct {
+	check_value fn(T) error
+}
+
+// Checks a field or a whole struct with a function, given by name or as a
+// lambda. It returns nil to accept the value. On a struct it can return `at`
+// to place the failure on a field, or several of those with `errors.join`.
+//
+// On a pointer field, the function gets the pointer and is not called for nil.
+pub attr fn custom<T>(check_value fn(T) error) Custom<T> {
+	return Custom<T>{check_value: check_value}
+}
+
+fn (c Custom<T>) check(v T, r *Run) void {
+	comptime if is_ptr<T>() {
+		if v == nil {
+			return
+		}
+	}
+	r.add(c.check_value(v))
+}
+
+// Runs the `.custom` rules of another attribute, up to the first failure if that ends the run.
+fn check_customs<T>(customs []Custom<T>, v T, r *Run) void {
+	for _, c := range customs {
+		if !r.done() {
+			c.check(v, r)
+		}
+	}
+}
+
+fn count(n i64, noun str) str {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return strconv.itoa(n) + " " + noun + "s"
+}

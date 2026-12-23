@@ -1,0 +1,176 @@
+//! Validates structs with rules written as attributes on the struct or its fields.
+//!
+//! ```baf
+//! import (
+//!     "fmt"
+//!     "valid"
+//! )
+//!
+//! type Signup struct {
+//!     @valid.text(.req, .min(3), .max(32), .regexp("^[a-z0-9_]+$"))
+//!     pub username str
+//!
+//!     @valid.int(.req, .min(18))
+//!     pub age *i64
+//! }
+//!
+//! fn main() void {
+//!     err := valid.check_all(&Signup{username: "Al"})
+//!     if err != nil {
+//!         fmt.println(err.error())
+//!     }
+//! }
+//! ```
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+)
+
+// Validates the struct v and returns the first failure as an *Issue, or nil.
+// No rule runs after the first failure. Fields are checked in declared order,
+// each with everything nested in it, and then the rules of the struct itself.
+pub fn check<T>(v *T) error {
+	r := &Run{}
+	start(v, r)
+	if len(r.issues) == 0 {
+		return nil
+	}
+	return &r.issues[0]
+}
+
+// Validates the struct v with every rule and returns all failures as an
+// *Errors, or nil. A field that lacks a required value reports only that.
+pub fn check_all<T>(v *T) error {
+	r := &Run{all: true}
+	start(v, r)
+	if len(r.issues) == 0 {
+		return nil
+	}
+	return &Errors{issues: r.issues}
+}
+
+fn start<T>(v *T, r *Run) void {
+	comptime if !is_struct<T>() {
+		needs_struct(v)
+	}
+	walk(v, r)
+}
+
+// Validates everything reachable from v: structs, and pointers, slices, arrays and maps of them.
+fn walk<T>(v *T, r *Run) void {
+	comptime if is_struct<T>() {
+		walk_struct(v, r)
+	} else comptime if is_ptr<T>() {
+		if *v != nil {
+			walk(*v, r)
+		}
+	} else comptime if is_slice<T>() || is_array<T>() {
+		for i := range len(*v) {
+			r.push(Step{index: i})
+			walk(&(*v)[i], r)
+			r.pop()
+			if r.done() {
+				return
+			}
+		}
+	} else comptime if is_map<T>() {
+		for _, k := range map_keys(*v) {
+			value := (*v)[k]
+			r.push(Step{name: fmt.sprintf("%v", k), is_key: true})
+			walk(&value, r)
+			r.pop()
+			if r.done() {
+				return
+			}
+		}
+	} else comptime if is_enum<T>() {
+		comptime for a := range attrs_of<T>() {
+			reject_on_enum(a)
+		}
+	}
+}
+
+fn walk_struct<T>(v *T, r *Run) void {
+	if !r.enter(v) {
+		return
+	}
+	comptime for f := range fields_of<T>() {
+		comptime if f.is_pub {
+			// Once a failure ends the run, the remaining fields are skipped.
+			if !r.done() {
+				name := f.name
+				comptime if f.attr<json.Field>().name != "" {
+					name = f.attr<json.Field>().name
+				}
+				r.push(Step{name: name})
+				r.absent = false
+				comptime for a := range f.attrs() {
+					apply(a, f.get(v), r)
+				}
+				walk(f.ptr(v), r)
+				r.pop()
+			}
+		} else {
+			comptime for a := range f.attrs() {
+				reject_on_private(a)
+			}
+		}
+	}
+	r.absent = false
+	comptime for a := range attrs_of<T>() {
+		apply(a, *v, r)
+	}
+	r.leave()
+}
+
+// Runs a if it is one of this package's rules. Other attributes, such as json.Field, are ignored.
+fn apply<A, V>(a A, v V, r *Run) void {
+	comptime if has_attr<A, Rule>() {
+		if !r.absent && !r.done() {
+			a.check(v, r)
+		}
+	}
+}
+
+// Returns the keys of m, sorted when they have an order, so that results do not depend on map order.
+fn map_keys<K comparable, V>(m map[K]V) []K {
+	comptime if is_string<K>() || is_int<K>() {
+		return maps.sorted_keys(m, compare<K>)
+	} else {
+		return maps.keys(m)
+	}
+}
+
+fn compare<K>(a K, b K) i64 {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+
+// The compiler has no way to report a custom error from ordinary generic code,
+// so misuse is reported as a mismatch with a type whose name says what is wrong.
+type RulesNeedAPublicField struct {}
+type RulesGoOnStructsAndFieldsNotEnums struct {}
+type CheckNeedsAStruct struct {}
+
+fn needs_struct(v *CheckNeedsAStruct) void {}
+fn needs_public(a RulesNeedAPublicField) void {}
+fn needs_struct_or_field(a RulesGoOnStructsAndFieldsNotEnums) void {}
+
+fn reject_on_private<A>(a A) void {
+	comptime if has_attr<A, Rule>() {
+		needs_public(a)
+	}
+}
+
+fn reject_on_enum<A>(a A) void {
+	comptime if has_attr<A, Rule>() {
+		needs_struct_or_field(a)
+	}
+}
