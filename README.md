@@ -57,7 +57,7 @@ name in quotes. Some versions of Baf name a project's root package after the fol
 | `valid.check_all(&v)` | every rule | `*valid.Errors` as an `error`, or `nil` |
 
 An `Issue` has a `path` such as `items[0].sku`, a `code` such as `min`, and a `message`. Paths use the
-names from `@json.Field`. Get at them with `errors.as`, as above.
+names from `@json.rename`. Get at them with `errors.as`, as above.
 
 Fields are checked in declared order, each with everything nested in it, and then the struct's own rules.
 Structs inside pointers, slices, arrays and maps are validated too. A field that lacks a required value
@@ -151,7 +151,7 @@ places the failure on a field, and `errors.join` reports several at once.
 
 ## Development
 
-Needs a Baf compiler that can store functions in attributes.
+Needs Baf 0.0.12 or later.
 
 ```bash
 baf test

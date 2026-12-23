@@ -351,10 +351,10 @@ fn test_check_stops_at_the_first_failure(t *testing.T) void {
 }
 
 type Named struct {
-	@json.Field{name: "userName"}
+	@json.rename("userName")
 	@valid.text(.req)
 	pub user_name str
-	@json.Field{name: "ignored"}
+	@json.rename("ignored")
 	private str
 }
 
