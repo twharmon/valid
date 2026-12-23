@@ -159,3 +159,7 @@ tests/run_errors.sh   # programs that must not compile
 ```
 
 Set `BAF` to use another compiler with `run_errors.sh`.
+
+## License
+
+[MIT](LICENSE)
